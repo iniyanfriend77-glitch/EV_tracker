@@ -1,24 +1,175 @@
 
 <!DOCTYPE html>
-<html>
+<html lang="en">
+
 <head>
-    <title>EV Tracking System</title>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+
+    <title>EV Tracking Dashboard</title>
+
+    <!-- Leaflet CSS -->
+    <link
+        rel="stylesheet"
+        href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css"
+    />
+
+    <style>
+        body {
+            margin: 0;
+            font-family: Arial, sans-serif;
+            background: #f4f4f4;
+        }
+
+        h2 {
+            text-align: center;
+            padding: 12px;
+            margin: 0;
+            background: #222;
+            color: white;
+        }
+
+        #status {
+            padding: 10px;
+            text-align: center;
+            background: #eee;
+        }
+
+        #map {
+            height: 85vh;
+            width: 100%;
+        }
+    </style>
 </head>
 
 <body>
 
-    <h2>EV Tracking System</h2>
+    <h2>Live EV Tracking Dashboard</h2>
 
-    <p>Vehicle ID: {{ vehicle_id }}</p>
+    <div id="status">
+        Connecting to server...
+    </div>
 
-    <iframe
-        width="100%"
-        height="600"
-        src="https://maps.google.com/maps?q={{ latitude }},{{ longitude }}&z=15&output=embed"
-        style="border:0;"
-        allowfullscreen
-        loading="lazy">
-    </iframe>
+    <div id="map"></div>
+
+
+    <!-- Leaflet JavaScript -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js">
+    </script>
+
+
+    <script>
+
+        // Store the map
+        let map;
+
+        // Store vehicle markers using vehicle ID
+        let markers = {};
+
+
+        // Initialize the map
+        function initMap() {
+
+            map = L.map('map').setView(
+                [13.0827, 80.2707],
+                12
+            );
+
+            // Load OpenStreetMap tiles
+            L.tileLayer(
+                'https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png',
+                {
+                    attribution: '&copy; OpenStreetMap contributors'
+                }
+            ).addTo(map);
+
+            connectWebSocket();
+        }
+
+
+        // Connect to FastAPI WebSocket
+        function connectWebSocket() {
+
+            const socket = new WebSocket(
+                "ws://localhost:8000/ws"
+            );
+
+            socket.onopen = function() {
+
+                document.getElementById("status").innerText =
+                    "Connected to EV Tracking Server";
+
+                console.log("WebSocket connected");
+            };
+
+
+            // Receive GPS packets
+            socket.onmessage = function(event) {
+
+                const packet = JSON.parse(event.data);
+
+                console.log("Received GPS packet:", packet);
+
+                updateVehicleMarker(packet);
+            };
+
+
+            socket.onclose = function() {
+
+                document.getElementById("status").innerText =
+                    "Disconnected from server";
+
+                console.log("WebSocket disconnected");
+            };
+
+
+            socket.onerror = function(error) {
+
+                console.log("WebSocket error:", error);
+            };
+
+        }
+
+
+        // Create or update vehicle marker
+        function updateVehicleMarker(packet) {
+
+            const vehicleId = packet.vehicle_id;
+
+            const position = [
+                packet.latitude,
+                packet.longitude
+            ];
+
+
+            // Check whether marker already exists
+            if (markers[vehicleId]) {
+
+                // Move existing marker
+                markers[vehicleId].setLatLng(position);
+
+            }
+
+            else {
+
+                // Create new marker
+                markers[vehicleId] = L.marker(position)
+                    .addTo(map)
+                    .bindPopup(
+                        "Vehicle ID: " + vehicleId +
+                        "<br>Speed: " + packet.speed + " km/h" +
+                        "<br>HDOP: " + packet.hdop
+                    );
+
+            }
+
+        }
+
+
+        // Start everything
+        initMap();
+
+    </script>
 
 </body>
 </html>
