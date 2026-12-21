@@ -1,0 +1,24 @@
+
+<!DOCTYPE html>
+<html>
+<head>
+    <title>EV Tracking System</title>
+</head>
+
+<body>
+
+    <h2>EV Tracking System</h2>
+
+    <p>Vehicle ID: {{ vehicle_id }}</p>
+
+    <iframe
+        width="100%"
+        height="600"
+        src="https://maps.google.com/maps?q={{ latitude }},{{ longitude }}&z=15&output=embed"
+        style="border:0;"
+        allowfullscreen
+        loading="lazy">
+    </iframe>
+
+</body>
+</html>
