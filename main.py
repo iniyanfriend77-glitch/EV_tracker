@@ -1,63 +1,93 @@
+"""
+FastAPI - main framework
+WS - one to one direct connection 
+jinja2templates - rendering HTML using FastAPI
+pho.mqtt.client - FasrAPI connection with MQTT
+json - json to py data & vice versa
+asyncio - asynchronous task and event loop  
+
+"""
 
 from fastapi import FastAPI, Request, WebSocket, WebSocketDisconnect
 from fastapi.templating import Jinja2Templates
 from models import EVPacket
-
 import paho.mqtt.client as mqtt
 import json
 import asyncio
 
+"""------------------------------------------------------------------------------------------"""
+
 
 app = FastAPI()
-
 templates = Jinja2Templates(directory="templates")
+
+"""------------------------------------------------------------------------------------------"""
+
+
+### Global variables 
 
 # Store latest GPS packet of each vehicle
 vehicles = {}
-
-# Store connected browser clients
-connected_clients = []
-
+# Store connected browser clients and individual buffers
+connected_clients = {}
 # FastAPI's main event loop
 main_loop = None
 
+"""------------------------------------------------------------------------------------------"""
 
 # Send GPS updates to all connected browsers
 async def broadcast(packet):
 
-    disconnected = []
+    for ws, state in connected_clients.items():
+        state["updates"][packet["vehicle_id"]] = packet
+        state["event"].set()
 
-    for ws in connected_clients:
-        try:
-            await ws.send_json(packet)
+async def send_updates(ws, state):
+    try:
+        while True:
+            await state["event"].wait()
+            state["event"].clear()
+            pending = list(state["updates"].values())
+            state["updates"].clear()
+            for packet in pending:
+                await ws.send_json(packet)
+    except WebSocketDisconnect:
+            pass
 
-        except Exception:
-            disconnected.append(ws)
 
-    for ws in disconnected:
-        if ws in connected_clients:
-            connected_clients.remove(ws)
+"""------------------------------------------------------------------------------------------"""
 
 
-# MQTT callback
+""" Handles the update part FastAPI take cares of this area ;
+-> sends updated to broadcast function 
+"""
+async def process_packet(packet):
+
+    # Update latest vehicle information
+    vehicles[packet.vehicle_id] = packet
+    print("Received vehicle:", packet.vehicle_id)
+    print("Latitude:", packet.latitude)
+    print("Longitude:", packet.longitude)
+    # Send packet to browser clients
+    await broadcast(packet.model_dump(mode="json"))
+
+
+# MQTT callback 
+"""
+-> first it converts to py model
+-> Validates using pydantic property
+-> transfer the packet to fastAPI function main_loop (mono access of data not both)
+
+"""
 def on_message(client, userdata, msg):
 
     try:
         data = json.loads(msg.payload.decode())
 
         packet = EVPacket(**data)
-
-        # Update latest vehicle information
-        vehicles[packet.vehicle_id] = packet
-
-        print("Received vehicle:", packet.vehicle_id)
-        print("Latitude:", packet.latitude)
-        print("Longitude:", packet.longitude)
-
-        # Send packet to browser clients
         if main_loop is not None:
             asyncio.run_coroutine_threadsafe(
-                broadcast(packet.model_dump(mode="json")),
+                process_packet(packet),
                 main_loop
             )
 
@@ -65,16 +95,18 @@ def on_message(client, userdata, msg):
         print("Invalid packet:", e)
 
 
-# MQTT client
-mqtt_client = mqtt.Client(
-    mqtt.CallbackAPIVersion.VERSION2,
-    client_id="EV_Backend"
-)
 
-mqtt_client.on_message = on_message
+"""------------------------------------------------------------------------------------------"""
 
 
-# Startup
+""" Starts as the FastAPI starts
+
+-> gets current Fast API loop 
+-> connects mqtt_client with local host
+-> subscribes to topics for which we need data from
+-> we are keepinng mqtt seperate and fastAPI thread seperate
+
+""" 
 @app.on_event("startup")
 async def startup():
 
@@ -89,12 +121,16 @@ async def startup():
     mqtt_client.loop_start()
 
 
-# Shutdown
+# Shutdown closes aas FastAPI closes
+
 @app.on_event("shutdown")
 def shutdown():
 
     mqtt_client.loop_stop()
     mqtt_client.disconnect()
+
+
+"""------------------------------------------------------------------------------------------"""
 
 
 # Home route
@@ -119,12 +155,14 @@ def show_map(request: Request):
 
 # Latest vehicle data
 @app.get("/latest")
-def get_latest():
+async def get_latest():
 
     return {
         vehicle_id: packet.model_dump(mode="json")
         for vehicle_id, packet in vehicles.items()
     }
+
+"""------------------------------------------------------------------------------------------"""
 
 
 # WebSocket connection
@@ -133,7 +171,12 @@ async def websocket_endpoint(ws: WebSocket):
 
     await ws.accept()
 
-    connected_clients.append(ws)
+    state = {
+        "updates": {},
+        "event": asyncio.Event()
+    }
+
+    connected_clients[ws] = state
 
     print("Browser connected")
 
@@ -143,7 +186,7 @@ async def websocket_endpoint(ws: WebSocket):
         await ws.send_json(
             packet.model_dump(mode="json")
         )
-
+    sender_task = asyncio.create_task(send_updates(ws, state))
     try:
 
         # Keep connection alive and detect disconnection
@@ -153,6 +196,17 @@ async def websocket_endpoint(ws: WebSocket):
     except WebSocketDisconnect:
 
         print("Browser disconnected")
+    finally:
+        sender_task.cancel()
+        connected_clients.pop(ws, None)
 
-        if ws in connected_clients:
-            connected_clients.remove(ws)
+"""------------------------------------------------------------------------------------------"""
+
+
+# MQTT client creating and rgistering on_message as call back function (calls when a packet arise)
+mqtt_client = mqtt.Client(
+    mqtt.CallbackAPIVersion.VERSION2,
+    client_id="EV_Backend"
+)
+
+mqtt_client.on_message = on_message
